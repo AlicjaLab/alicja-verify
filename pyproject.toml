@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "alicja-verify"
+version = "0.1.0"
+description = "Independent verifier for the alicjalab.com signal journal (OpenTimestamps / Bitcoin)"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+ots = ["opentimestamps-client"]
+
+[project.scripts]
+alicja-verify = "alicja_verify.cli:main"
+
+[tool.setuptools]
+packages = ["alicja_verify"]
