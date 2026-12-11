@@ -218,7 +218,8 @@ def verify_bundle(path, oracle=None, r_tol=0.05, partial=False):
         (rep.warn if partial else rep.fail)("%d fingerprints have neither a record nor metadata" % len(unknown))
     # --- entry <-> close links ----------------------------------------------------------------
     entries = {r["signal_id"]: (h, r) for h, r in recs.items() if r["kind"] == "entry"}
-    hidden_entry_sigs = {m.get("sig") for m in hidden.values() if m.get("kind") == "entry"}
+    # /ots/index.json does not reveal the signal number of a hidden entry: count those by fingerprint
+    hidden_entry_sigs = {m["sig"] if m.get("sig") is not None else h for h, m in hidden.items() if m.get("kind") == "entry"}
     if len(entries) != sum(1 for r in recs.values() if r["kind"] == "entry"):
         rep.fail("a signal has more than one entry record")
     closes = {}

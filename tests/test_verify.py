@@ -93,7 +93,9 @@ class TestHappyPath(Base):
         idx = _jl(os.path.join(self.tmp, "index.json"))
         self.assertEqual(len(idx["hidden_meta"]), 1)
         (h, m), = idx["hidden_meta"].items()
-        self.assertEqual((m["n"], m["kind"], m["sig"]), (8, "entry", 105))
+        # /ots/index.json gives a hidden record only its number, kind and fingerprint (no signal number)
+        self.assertEqual((m["n"], m["kind"], m["sig"]), (8, "entry", None))
+        self.assertEqual(idx["list_source"], "index")
         self.assertFalse(os.path.exists(self.jpath(h)))
         self.assertTrue(os.path.exists(self.jpath(h, "ots")))
 
@@ -319,6 +321,112 @@ class TestReview2(Base):
         with self.assertRaises(SystemExit):
             with redirect_stderr(io.StringIO()):
                 main(["fetch", self.tmp, "--lang", "../x"])
+
+
+class TestIndex(unittest.TestCase):
+    """Site 1.10.28+: the list of records comes from /ots/index.json; older sites: from the /audit pages."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def fetch(self, **kw):
+        with Site(**kw) as s:
+            download(Http(allow_http=True), s.base, self.tmp, log=lambda m: None)
+            return s.requests
+
+    def test_index_used_no_html_crawl(self):
+        reqs = self.fetch()
+        self.assertFalse(any(p.startswith("/en/audit") for p, _ in reqs), reqs)
+        self.assertFalse(any(p.startswith("/api/ots") for p, _ in reqs), reqs)
+        idx = _jl(os.path.join(self.tmp, "index.json"))
+        self.assertEqual([_jl(os.path.join(self.tmp, "journal", h + ".json"))["seq"] for h in idx["hashes"][:3]], [1, 2, 3])
+        rep = verify_bundle(self.tmp, oracle())
+        self.assertEqual(rep.fails, [], rep.fails)
+        self.assertEqual((rep.stats["records"], rep.stats["hidden"], rep.stats["gaps"]), (10, 1, 0))
+
+    def test_index_paging(self):
+        import alicja_verify.fetch as F
+        old = F.INDEX_LIMIT
+        F.INDEX_LIMIT = 3
+        try:
+            reqs = self.fetch()
+        finally:
+            F.INDEX_LIMIT = old
+        froms = [p for p, _ in reqs if p.startswith("/ots/index.json")]
+        self.assertEqual(froms, ["/ots/index.json?from=%d&limit=3" % n for n in (1, 4, 7, 10)])
+        self.assertEqual(verify_bundle(self.tmp, oracle()).fails, [])
+
+    def test_fallback_to_audit_pages(self):
+        reqs = self.fetch(index=False)
+        self.assertTrue(any(p.startswith("/en/audit") for p, _ in reqs))
+        idx = _jl(os.path.join(self.tmp, "index.json"))
+        self.assertEqual(idx["list_source"], "audit")
+        (h, m), = idx["hidden_meta"].items()
+        self.assertEqual((m["n"], m["kind"], m["sig"]), (8, "entry", 105))
+        rep = verify_bundle(self.tmp, oracle())
+        self.assertEqual(rep.fails, [], rep.fails)
+        self.assertEqual(rep.stats["open_signals"], self._open_signals_index())
+
+    def _open_signals_index(self):
+        d = tempfile.mkdtemp()
+        try:
+            with Site() as s:
+                download(Http(allow_http=True), s.base, d, log=lambda m: None)
+            return verify_bundle(d, oracle()).stats["open_signals"]
+        finally:
+            shutil.rmtree(d)
+
+    def test_index_dropping_a_record_is_a_gap(self):
+        def drop(doc):
+            doc["items"] = [i for i in doc["items"] if i["n"] != 5]
+            return doc
+        self.fetch(index_hook=drop)
+        rep = verify_bundle(self.tmp, oracle())
+        self.assertTrue(any("missing journal numbers" in f for f in rep.fails), rep.fails)
+
+    def test_index_loop_and_junk_rejected(self):
+        for hook in (lambda d: dict(d, next=d["from"]),
+                     lambda d: dict(d, next=True),
+                     lambda d: dict(d, v=2),
+                     lambda d: dict(d, items=[{"n": 1, "h": "../x"}]),
+                     lambda d: dict(d, items=d["items"] + d["items"][:1]),
+                     lambda d: dict(d, v=True),
+                     lambda d: dict(d, items=[dict(i, n=str(i["n"])) for i in d["items"]]),
+                     lambda d: dict(d, items=[dict(i, n=1) for i in d["items"]]),
+                     lambda d: dict(d, items=list(reversed(d["items"]))),
+                     lambda d: dict(d, items=[dict(i, n=i["n"] + 1000) for i in d["items"]], next=d["from"] + 1)):
+            with self.assertRaises(RuntimeError):
+                self.fetch(index_hook=hook)
+
+    def test_hidden_entries_counted_as_open_without_signal_numbers(self):
+        self.fetch()
+        ip = os.path.join(self.tmp, "index.json")
+        idx = _jl(ip)
+        (h, m), = idx["hidden_meta"].items()
+        # a second hidden entry (as if another record were hidden): both count as open signals
+        h2 = "e" * 64
+        idx["hashes"].append(h2)
+        idx["hidden_meta"][h2] = {"n": 11, "sig": None, "kind": "entry"}
+        _jd(idx, ip)
+        before = verify_bundle(self.tmp, oracle(), partial=True).stats["open_signals"]
+        del idx["hidden_meta"][h2]
+        idx["hashes"].remove(h2)
+        _jd(idx, ip)
+        self.assertEqual(before, verify_bundle(self.tmp, oracle()).stats["open_signals"] + 1)
+
+    def test_script_user_agent_allowed_on_journal_files_only(self):
+        import urllib.request
+        with Site() as s:
+            for path, code in (("/ots/index.json", 200), ("/en/audit", 403)):
+                req = urllib.request.Request(s.base + path, headers={"User-Agent": "curl/8.5.0"})
+                try:
+                    got = urllib.request.urlopen(req, timeout=5).status
+                except urllib.error.HTTPError as e:
+                    got = e.code
+                self.assertEqual(got, code, path)
 
 
 if __name__ == "__main__":

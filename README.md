@@ -27,7 +27,7 @@ VERDICT: OK - every downloaded record matches its fingerprint; records anchored 
 Python 3.9+; no third-party packages.
 
 ```sh
-git clone https://github.com/alicjalab/alicja-verify && cd alicja-verify
+git clone https://github.com/AlicjaLab/alicja-verify && cd alicja-verify
 python -m alicja_verify run                      # download + verify (a few minutes: the tool is polite, ~1.6 req/s)
 python -m alicja_verify fetch bundle/            # or: download once ...
 python -m alicja_verify verify bundle/           # ... verify (again) offline except block headers
@@ -47,7 +47,7 @@ Exit codes: `0` OK, `1` verification failed, `2` usage/network error,
 |---|-------|-----------|
 | 1 | `sha256(record bytes) == fingerprint` for every public record | any byte of a record changed |
 | 2 | record is canonical JSON (sorted keys, no spaces, ASCII, strings/ints/null only) with the exact v1 field set | the record was re-serialized or has extra/missing fields |
-| 3 | journal numbers `seq` are `1..N`, unique, no gaps (hidden records are numbered via `/api/ots`) | a record was deleted or inserted later with a reused number |
+| 3 | journal numbers `seq` are `1..N`, unique, no gaps (hidden records are numbered via `/ots/index.json`, or `/api/ots` on older sites) | a record was deleted or inserted later with a reused number |
 | 4 | each close record's `entry_sha256` is the fingerprint of that signal's entry record; same pair/side/signal; numbered and dated after the entry | the outcome was attached to a different/edited entry |
 | 5 | each `.ots` proof commits to exactly that fingerprint; the Merkle path + calendar path leads to a Bitcoin attestation | proof belongs to another record |
 | 6 | the attested value equals the Merkle root **inside the raw 80-byte block header**, and `sha256d(header)` equals the block hash reported for that height by every header source (they must agree) | the proof points to a block that does not contain it |
@@ -75,14 +75,16 @@ The summary also lists total R over all closed signals, **including losses**.
 
 | URL | Content |
 |-----|---------|
-| `/<lang>/audit`, `/<lang>/audit?p=N` | journal pages (25 signals per page); each record's fingerprint is in a `data-au-h="…"` attribute |
+| `/ots/index.json?from=N&limit=M` | (site 1.10.28+) the list of all records in journal order, ≤ 500 per request: `{"v":1,"from":N,"next":M\|null,"items":[{"n","sig","kind","h","st","height"}]}`; a hidden record has only `n`, `kind`, `h` |
+| `/<lang>/audit`, `/<lang>/audit?p=N` | (fallback when the site has no `/ots/index.json`) journal pages (25 signals per page); each record's fingerprint is in a `data-au-h="…"` attribute |
 | `/<lang>/audit/<signal id>` | one signal |
 | `/ots/<sha256>.json` | exact bytes of the canonical record. **404 while hidden**: open signals that guests can't see on /signals are shown only as a fingerprint until the trade closes |
 | `/ots/<sha256>.ots` | OpenTimestamps proof (404 while queued, i.e. not yet sent to the calendars) |
-| `/api/ots?h=<sha256>` | `{found, n, sig, kind, st, height}` — used only for hidden records, to check numbering |
+| `/api/ots?h=<sha256>` | `{found, n, sig, kind, st, height}` — fallback only: hidden records on sites without `/ots/index.json` |
 
-The downloader identifies itself as `alicja-verify/<version>`; generic script user agents
-(`curl`, `python-urllib`, …) are rejected by the site. It waits 0.6 s between requests
+The downloader identifies itself as `alicja-verify/<version>`. Since site 1.10.28 the journal files,
+`/ots/index.json` and `/api/ots` also answer generic clients (`curl`, `wget`, `python-requests`), so you can
+check single records by hand; the HTML pages still reject them. It waits 0.6 s between requests
 (site limit: 120 requests/minute for `/ots/`). The bundle is saved as
 `index.json` + `journal/<sha256>.json|.ots`, so a verification can be repeated and shared.
 

@@ -15,8 +15,12 @@ def _rb(p):
 
 
 class Site:
-    def __init__(self, fixdir=FIX, blocks=None):
+    def __init__(self, fixdir=FIX, blocks=None, index=True, index_hook=None):
+        """index=False: an older site without /ots/index.json (the verifier must fall back to the /audit pages).
+        index_hook(doc) -> doc: lets a test tamper with an index page."""
         self.fix = fixdir
+        self.index = index
+        self.index_hook = index_hook
         with open(os.path.join(fixdir, "api_ots.json")) as f:
             self.api = json.load(f)
         with open(os.path.join(fixdir, "blocks.json")) as f:
@@ -38,11 +42,15 @@ class Site:
             def do_GET(self):
                 ua = self.headers.get("User-Agent", "")
                 site.requests.append((self.path, ua))
-                # same user-agent filter as the real site: generic script clients get 403
-                if ua == "" or re.match(r"(curl|wget|python-requests|python-urllib)", ua, re.I):
-                    return self.send(403, b"Forbidden")
                 u = urlsplit(self.path)
                 q = parse_qs(u.query)
+                # same user-agent filter as the real site: generic script clients get 403 on pages,
+                # but (since site 1.10.28) not on the journal files, the index and /api/ots
+                open_path = re.match(r"^/ots/(?:[0-9a-f]{64}\.(?:json|ots)|index\.json)$", u.path) or u.path == "/api/ots"
+                if not open_path and (ua == "" or re.match(r"(curl|wget|python-requests|python-urllib)", ua, re.I)):
+                    return self.send(403, b"Forbidden")
+                if u.path == "/ots/index.json" and site.index:
+                    return self.send(200, json.dumps(site.index_page(q)).encode(), "application/json")
                 m = re.match(r"^/en/audit$", u.path)
                 if m:
                     p = int(q.get("p", ["1"])[0])
@@ -72,6 +80,25 @@ class Site:
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
         self.t = threading.Thread(target=self.srv.serve_forever, daemon=True)
+
+    def index_page(self, q):
+        """/ots/index.json as the site builds it: journal order; a hidden record (no public .json) has only n, kind, h."""
+        frm = max(1, int(q.get("from", ["1"])[0]))
+        lim = min(500, int(q.get("limit", ["500"])[0]))
+        rows = sorted((m["n"], h, m) for h, m in self.api.items() if m.get("found"))
+        rows = [r for r in rows if r[0] >= frm]
+        more = len(rows) > lim
+        rows = rows[:lim]
+        items = []
+        for n, h, m in rows:
+            if not os.path.isfile(os.path.join(self.fix, "journal", h + ".json")):
+                items.append({"n": n, "kind": m["kind"], "h": h})
+                continue
+            b = m["st"] == "b"
+            items.append({"n": n, "sig": m["sig"], "kind": m["kind"], "h": h, "st": "bitcoin" if b else "pending",
+                          "height": m["height"] if b else None})
+        doc = {"v": 1, "from": frm, "next": rows[-1][0] + 1 if more and rows else None, "items": items}
+        return self.index_hook(doc) if self.index_hook else doc
 
     def __enter__(self):
         self.t.start()

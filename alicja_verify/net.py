@@ -5,9 +5,9 @@ import urllib.request
 
 from . import __version__
 
-# The site rejects generic script user agents (python-urllib, curl, ...) with 403 and may block the IP,
-# so the verifier always identifies itself explicitly.
-USER_AGENT = "alicja-verify/%s (+https://github.com/alicjalab/alicja-verify)" % __version__
+# Outside the journal endpoints (/ots/*, /api/ots) the site rejects generic script user agents
+# (python-urllib, curl, ...) with 403 and may block the IP, so the verifier always identifies itself explicitly.
+USER_AGENT = "alicja-verify/%s (+https://github.com/AlicjaLab/alicja-verify)" % __version__
 MAX_BYTES = 4 << 20
 
 
